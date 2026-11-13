@@ -23,6 +23,10 @@ from annotation_app.main import create_app
 from annotation_app.settings import Settings
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_infer: calls the real MedSAM checkpoint")
+
+
 def _postgres_up() -> bool:
     try:
         with socket.create_connection(("127.0.0.1", 5432), timeout=1):
