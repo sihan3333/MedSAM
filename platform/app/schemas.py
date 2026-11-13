@@ -20,6 +20,14 @@ class ProjectOut(BaseModel):
     created_at: datetime
 
 
+class AnnotationOut(BaseModel):
+    id: uuid.UUID
+    action: str
+    dice_vs_prediction: float | None
+    annotator_name: str
+    mask_url: str
+
+
 class TaskOut(BaseModel):
     id: uuid.UUID
     status: str
@@ -27,5 +35,15 @@ class TaskOut(BaseModel):
     width: int
     height: int
     image_url: str
-    latest_prediction: None = None
-    latest_annotation: None = None
+    latest_prediction: dict | None = None
+    latest_annotation: AnnotationOut | None = None
+
+
+class AnnotationRequest(BaseModel):
+    action: str
+    mask_png_base64: str | None = None
+    annotator_name: str = "annotator"
+
+
+class BoxRequest(BaseModel):
+    box: list[int] = Field(min_length=4, max_length=4)

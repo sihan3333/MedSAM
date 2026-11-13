@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+sys.path.insert(0, str(Path(__file__).parent))
 APP = Path(__file__).resolve().parents[1] / "app"
 spec = importlib.util.spec_from_file_location(
     "annotation_app",
@@ -18,9 +19,12 @@ module = importlib.util.module_from_spec(spec)
 sys.modules["annotation_app"] = module
 spec.loader.exec_module(module)
 
+from annotation_app.bootstrap import load_worker
 from annotation_app.db import Base
 from annotation_app.main import create_app
 from annotation_app.settings import Settings
+
+load_worker()
 
 
 def pytest_configure(config):
@@ -41,26 +45,37 @@ def tmp_data(tmp_path):
 
 
 @pytest.fixture
-def client(tmp_data):
+def data_root(tmp_data):
+    return tmp_data
+
+
+@pytest.fixture
+def session(tmp_data, monkeypatch):
     if not _postgres_up():
         pytest.skip("先运行 docker compose -f platform/docker-compose.yml up -d")
-    settings = Settings(data_root=tmp_data)
-    engine = create_engine(settings.database_url)
+    monkeypatch.setenv("DATA_ROOT", str(tmp_data))
+    engine = create_engine(Settings().database_url)
     connection = engine.connect()
     transaction = connection.begin()
-    session = Session(bind=connection, join_transaction_mode="create_savepoint")
+    db = Session(bind=connection, join_transaction_mode="create_savepoint")
     Base.metadata.create_all(connection)
+    try:
+        yield db
+    finally:
+        db.close()
+        transaction.rollback()
+        connection.close()
+        engine.dispose()
+
+
+@pytest.fixture
+def client(session, tmp_data):
+    settings = Settings(data_root=tmp_data)
     app = create_app(settings)
 
     def override_session():
         yield session
 
     app.dependency_overrides[app.state.get_session] = override_session
-    try:
-        with TestClient(app) as test_client:
-            yield test_client
-    finally:
-        session.close()
-        transaction.rollback()
-        connection.close()
-        engine.dispose()
+    with TestClient(app) as test_client:
+        yield test_client

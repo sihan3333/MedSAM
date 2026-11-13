@@ -9,8 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..deps import get_session
-from ..models import Project, Task
-from ..schemas import ProjectCreate, ProjectOut, TaskOut
+from ..models import Annotation, Prediction, Project, Task
+from ..schemas import AnnotationOut, ProjectCreate, ProjectOut, TaskOut
 
 ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
@@ -39,7 +39,13 @@ def get_project(project_id: uuid.UUID, session: Session = Depends(get_session)) 
     return project
 
 
-def _task_out(task: Task) -> TaskOut:
+def _task_out(task: Task, session: Session) -> TaskOut:
+    prediction = session.scalars(
+        select(Prediction).where(Prediction.task_id == task.id).order_by(Prediction.created_at.desc())
+    ).first()
+    annotation = session.scalars(
+        select(Annotation).where(Annotation.task_id == task.id).order_by(Annotation.created_at.desc())
+    ).first()
     return TaskOut(
         id=task.id,
         status=task.status,
@@ -47,6 +53,24 @@ def _task_out(task: Task) -> TaskOut:
         width=task.width,
         height=task.height,
         image_url=f"/api/files/{task.relative_path}",
+        latest_prediction=None
+        if prediction is None
+        else {
+            "id": str(prediction.id),
+            "box": [prediction.x0, prediction.y0, prediction.x1, prediction.y1],
+            "mask_url": f"/api/files/{prediction.mask_relative_path}",
+            "model_version": prediction.model_version,
+            "latency_ms": prediction.latency_ms,
+        },
+        latest_annotation=None
+        if annotation is None
+        else AnnotationOut(
+            id=annotation.id,
+            action=annotation.action,
+            dice_vs_prediction=annotation.dice_vs_prediction,
+            annotator_name=annotation.annotator_name,
+            mask_url=f"/api/files/{annotation.mask_relative_path}",
+        ),
     )
 
 
@@ -97,7 +121,7 @@ def upload_images(
         task.relative_path = relative_path
         created.append(task)
     session.flush()
-    return [_task_out(task) for task in created]
+    return [_task_out(task, session) for task in created]
 
 
 @router.get("/{project_id}/tasks", response_model=list[TaskOut])
@@ -107,15 +131,19 @@ def list_tasks(project_id: uuid.UUID, session: Session = Depends(get_session)) -
     tasks = session.scalars(
         select(Task).where(Task.project_id == project_id).order_by(Task.created_at.asc(), Task.id.asc())
     )
-    return [_task_out(task) for task in tasks]
+    return [_task_out(task, session) for task in tasks]
 
 
-task_router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+@router.post("/{project_id}/exports", status_code=202)
+def create_export(project_id: uuid.UUID, request: Request, session: Session = Depends(get_session)) -> dict[str, str]:
+    from ..bootstrap import load_worker
+    from ..models import Job
+    from redis import Redis
 
-
-@task_router.get("/{task_id}", response_model=TaskOut)
-def get_task(task_id: uuid.UUID, session: Session = Depends(get_session)) -> TaskOut:
-    task = session.get(Task, task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="task not found")
-    return _task_out(task)
+    if session.get(Project, project_id) is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    job = Job(type="export", status="queued", project_id=project_id, payload={})
+    session.add(job)
+    session.flush()
+    load_worker().enqueue_job(Redis.from_url(request.app.state.settings.redis_url), job.id)
+    return {"job_id": str(job.id)}
