@@ -18,3 +18,14 @@ class ProjectOut(BaseModel):
     description: str
     label_name: str
     created_at: datetime
+
+
+class TaskOut(BaseModel):
+    id: uuid.UUID
+    status: str
+    filename: str
+    width: int
+    height: int
+    image_url: str
+    latest_prediction: None = None
+    latest_annotation: None = None
