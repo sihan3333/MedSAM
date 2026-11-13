@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>医学影像辅助标注</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem; color: #222; }
+    section { margin-bottom: 1.5rem; }
+    button { margin-right: .5rem; }
+    img { max-width: 480px; background: #111; }
+  </style>
+</head>
+<body>
+  <h1>医学影像辅助标注</h1>
+  <p>先建项目，再上传 PNG 或 JPEG，画一个框让模型出掩膜，最后接受或改掉结果。</p>
+  <section>
+    <input id="name" placeholder="项目名称" value="肝脏">
+    <input id="description" placeholder="说明" value="CT">
+    <input id="label" placeholder="在标什么" value="病灶">
+    <button id="create">新建项目</button>
+    <ul id="projects"></ul>
+  </section>
+  <section id="work" hidden>
+    <h2 id="project-title"></h2>
+    <input id="files" type="file" accept="image/png,image/jpeg" multiple>
+    <button id="upload">上传</button>
+    <ul id="tasks"></ul>
+    <div>
+      <img id="image" alt="">
+      <p id="status"></p>
+      <label>左 <input id="x0" type="number" value="0"></label>
+      <label>上 <input id="y0" type="number" value="0"></label>
+      <label>右 <input id="x1" type="number" value="10"></label>
+      <label>下 <input id="y1" type="number" value="10"></label>
+      <button id="infer">生成掩膜</button>
+      <button id="accept">接受</button>
+    </div>
+  </section>
+  <script>
+    let projectId = null;
+    let task = null;
+    const projects = document.querySelector("#projects");
+    async function refreshProjects() {
+      const data = await (await fetch("/api/projects")).json();
+      projects.innerHTML = "";
+      for (const project of data) {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.textContent = project.name + " · " + project.label_name;
+        button.onclick = () => openProject(project);
+        item.append(button);
+        projects.append(item);
+      }
+    }
+    async function openProject(project) {
+      projectId = project.id;
+      document.querySelector("#work").hidden = false;
+      document.querySelector("#project-title").textContent = project.name;
+      const tasks = await (await fetch(`/api/projects/${project.id}/tasks`)).json();
+      const list = document.querySelector("#tasks");
+      list.innerHTML = "";
+      for (const item of tasks) {
+        const row = document.createElement("li");
+        const button = document.createElement("button");
+        button.textContent = item.filename + " · " + item.status;
+        button.onclick = () => openTask(item.id);
+        row.append(button);
+        list.append(row);
+      }
+    }
+    async function openTask(id) {
+      task = await (await fetch(`/api/tasks/${id}`)).json();
+      document.querySelector("#image").src = task.image_url;
+      document.querySelector("#x1").value = task.width;
+      document.querySelector("#y1").value = task.height;
+      document.querySelector("#status").textContent = task.status;
+    }
+    document.querySelector("#create").onclick = async () => {
+      await fetch("/api/projects", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
+        name: document.querySelector("#name").value,
+        description: document.querySelector("#description").value,
+        label_name: document.querySelector("#label").value
+      })});
+      refreshProjects();
+    };
+    document.querySelector("#upload").onclick = async () => {
+      const body = new FormData();
+      for (const file of document.querySelector("#files").files) body.append("files", file);
+      await fetch(`/api/projects/${projectId}/images`, {method: "POST", body});
+      const project = {id: projectId, name: document.querySelector("#project-title").textContent};
+      openProject(project);
+    };
+    document.querySelector("#infer").onclick = async () => {
+      const box = ["#x0", "#y0", "#x1", "#y1"].map((id) => Number(document.querySelector(id).value));
+      const created = await (await fetch(`/api/tasks/${task.id}/infer`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({box})})).json();
+      document.querySelector("#status").textContent = "生成中";
+      for (let i = 0; i < 60; i++) {
+        const job = await (await fetch(`/api/jobs/${created.job_id}`)).json();
+        if (job.status === "succeeded" || job.status === "failed") {
+          document.querySelector("#status").textContent = job.status === "failed" ? job.error : "掩膜已生成";
+          openTask(task.id);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    };
+    document.querySelector("#accept").onclick = async () => {
+      await fetch(`/api/tasks/${task.id}/annotations`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "accept"})});
+      openTask(task.id);
+    };
+    refreshProjects();
+  </script>
+</body>
+</html>

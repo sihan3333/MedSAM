@@ -1,4 +1,7 @@
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 
 from .db import make_engine, make_session_factory
 from .deps import get_session
@@ -18,6 +21,10 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(jobs_router)
     app.include_router(files_router)
+
+    @app.get("/")
+    def home() -> FileResponse:
+        return FileResponse(Path(__file__).parent / "static" / "index.html")
 
     @app.get("/health")
     def health() -> dict[str, str]:

@@ -1,3 +1,10 @@
+def test_home_page_explains_the_workflow(client):
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "上传 PNG 或 JPEG" in page.text
+    assert "接受" in page.text
+
+
 def test_create_and_get_project(client):
     created = client.post("/api/projects", json={"name": "肝脏", "description": "CT", "label_name": "病灶"})
     assert created.status_code == 201
