@@ -7,6 +7,8 @@ from PIL import Image
 
 _checkpoint: Path | None = None
 _device: str = "cpu"
+_model = None
+_model_key: tuple[str, str] | None = None
 
 
 @dataclass
@@ -17,8 +19,13 @@ class InferResult:
 
 
 def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
+    import sys
     import torch
     import torch.nn.functional as torch_f
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
     from segment_anything import sam_model_registry
     from skimage import transform
 
@@ -27,9 +34,14 @@ def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
     resized = transform.resize(image, (1024, 1024), order=3, preserve_range=True, anti_aliasing=True).astype(np.uint8)
     resized = (resized - resized.min()) / np.clip(resized.max() - resized.min(), a_min=1e-8, a_max=None)
     tensor = torch.tensor(resized).float().permute(2, 0, 1).unsqueeze(0).to(_device)
-    model = sam_model_registry["vit_b"](checkpoint=str(_checkpoint))
-    model.to(_device)
-    model.eval()
+    global _model, _model_key
+    key = (str(_checkpoint), _device)
+    if _model is None or _model_key != key:
+        _model = sam_model_registry["vit_b"](checkpoint=str(_checkpoint))
+        _model.to(_device)
+        _model.eval()
+        _model_key = key
+    model = _model
     x0, y0, x1, y1 = box
     box_1024 = np.array([[x0, y0, x1, y1]], dtype=float) / np.array([width, height, width, height]) * 1024
     with torch.no_grad():

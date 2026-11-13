@@ -11,4 +11,5 @@ redis
 fakeredis
 pillow
 numpy
+pyarrow
 pytest
