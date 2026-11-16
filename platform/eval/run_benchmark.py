@@ -31,8 +31,9 @@ infer_spec.loader.exec_module(segment)
 from annotation_app.dice import dice
 
 
-def foreground(path: Path) -> np.ndarray:
-    array = np.array(Image.open(path))
+def foreground(source) -> np.ndarray:
+    image = source if isinstance(source, Image.Image) else Image.open(source)
+    array = np.array(image)
     if array.ndim == 3:
         array = array.max(axis=2)
     return array > 127
