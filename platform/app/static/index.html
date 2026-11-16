@@ -7,12 +7,12 @@
     body { font-family: sans-serif; margin: 2rem; color: #222; }
     section { margin-bottom: 1.5rem; }
     button { margin-right: .5rem; }
-    img { max-width: 480px; background: #111; }
+    canvas { max-width: 640px; background: #111; cursor: crosshair; }
   </style>
 </head>
 <body>
   <h1>医学影像辅助标注</h1>
-  <p>先建项目，再上传 PNG 或 JPEG，画一个框让模型出掩膜，最后接受或改掉结果。</p>
+  <p>先建项目，再上传 PNG 或 JPEG。拖拽画出目标范围，生成掩膜后，可以用笔刷添加或擦除，再接受或保存修改。</p>
   <section>
     <input id="name" placeholder="项目名称" value="肝脏">
     <input id="description" placeholder="说明" value="CT">
@@ -26,20 +26,83 @@
     <button id="upload">上传</button>
     <ul id="tasks"></ul>
     <div>
-      <img id="image" alt="">
+      <canvas id="view"></canvas>
       <p id="status"></p>
-      <label>左 <input id="x0" type="number" value="0"></label>
-      <label>上 <input id="y0" type="number" value="0"></label>
-      <label>右 <input id="x1" type="number" value="10"></label>
-      <label>下 <input id="y1" type="number" value="10"></label>
+      <button id="mode-box">画框</button>
+      <button id="mode-add">笔刷添加</button>
+      <button id="mode-erase">笔刷擦除</button>
       <button id="infer">生成掩膜</button>
       <button id="accept">接受</button>
+      <button id="save">保存修改</button>
     </div>
   </section>
   <script>
     let projectId = null;
     let task = null;
+    let mode = "box";
+    let drawing = false;
+    let boxStart = null;
+    let currentBox = null;
+    const view = document.querySelector("#view");
+    const mask = document.createElement("canvas");
+    const base = new Image();
     const projects = document.querySelector("#projects");
+
+    function imagePoint(event) {
+      const rect = view.getBoundingClientRect();
+      return {
+        x: Math.round((event.clientX - rect.left) / rect.width * view.width),
+        y: Math.round((event.clientY - rect.top) / rect.height * view.height)
+      };
+    }
+    function paint() {
+      const ctx = view.getContext("2d");
+      ctx.clearRect(0, 0, view.width, view.height);
+      if (base.complete && base.naturalWidth) ctx.drawImage(base, 0, 0, view.width, view.height);
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      ctx.drawImage(mask, 0, 0);
+      ctx.restore();
+      if (currentBox) {
+        ctx.strokeStyle = "#2f6fed";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(currentBox.x0, currentBox.y0, currentBox.x1 - currentBox.x0, currentBox.y1 - currentBox.y0);
+      }
+    }
+    async function loadMask(url) {
+      const mctx = mask.getContext("2d");
+      mctx.clearRect(0, 0, mask.width, mask.height);
+      if (!url) { paint(); return; }
+      const overlay = new Image();
+      overlay.onload = () => {
+        mctx.drawImage(overlay, 0, 0, mask.width, mask.height);
+        const pixels = mctx.getImageData(0, 0, mask.width, mask.height);
+        for (let i = 0; i < pixels.data.length; i += 4) {
+          const on = pixels.data[i] > 127 || pixels.data[i + 3] > 127 && pixels.data[i] > 10;
+          pixels.data[i] = on ? 255 : 0;
+          pixels.data[i + 1] = on ? 214 : 0;
+          pixels.data[i + 2] = on ? 10 : 0;
+          pixels.data[i + 3] = on ? 255 : 0;
+        }
+        mctx.putImageData(pixels, 0, 0);
+        paint();
+      };
+      overlay.src = url;
+    }
+    function maskPng() {
+      const copy = document.createElement("canvas");
+      copy.width = mask.width;
+      copy.height = mask.height;
+      const source = mask.getContext("2d").getImageData(0, 0, mask.width, mask.height);
+      const target = copy.getContext("2d").getImageData(0, 0, copy.width, copy.height);
+      for (let i = 0; i < source.data.length; i += 4) {
+        const on = source.data[i + 3] > 0;
+        target.data[i] = target.data[i + 1] = target.data[i + 2] = on ? 255 : 0;
+        target.data[i + 3] = 255;
+      }
+      copy.getContext("2d").putImageData(target, 0, 0);
+      return copy.toDataURL("image/png").split(",")[1];
+    }
     async function refreshProjects() {
       const data = await (await fetch("/api/projects")).json();
       projects.innerHTML = "";
@@ -70,11 +133,52 @@
     }
     async function openTask(id) {
       task = await (await fetch(`/api/tasks/${id}`)).json();
-      document.querySelector("#image").src = task.image_url;
-      document.querySelector("#x1").value = task.width;
-      document.querySelector("#y1").value = task.height;
-      document.querySelector("#status").textContent = task.status;
+      view.width = mask.width = task.width;
+      view.height = mask.height = task.height;
+      currentBox = task.latest_prediction ? {
+        x0: task.latest_prediction.box[0], y0: task.latest_prediction.box[1],
+        x1: task.latest_prediction.box[2], y1: task.latest_prediction.box[3]
+      } : null;
+      const dice = task.latest_annotation ? task.latest_annotation.dice_vs_prediction : null;
+      const latency = task.latest_prediction ? task.latest_prediction.latency_ms : null;
+      document.querySelector("#status").textContent = task.status
+        + (latency != null ? " · 耗时 " + latency + " 毫秒" : "")
+        + (dice != null ? " · Dice " + Number(dice).toFixed(3) : "");
+      base.onload = () => loadMask((task.latest_annotation || task.latest_prediction || {}).mask_url);
+      base.src = task.image_url;
     }
+    view.addEventListener("pointerdown", (event) => {
+      drawing = true;
+      const point = imagePoint(event);
+      if (mode === "box") boxStart = point;
+      else brush(point);
+    });
+    view.addEventListener("pointermove", (event) => {
+      if (!drawing) return;
+      const point = imagePoint(event);
+      if (mode === "box" && boxStart) {
+        currentBox = {
+          x0: Math.min(boxStart.x, point.x), y0: Math.min(boxStart.y, point.y),
+          x1: Math.max(boxStart.x, point.x), y1: Math.max(boxStart.y, point.y)
+        };
+        paint();
+      } else brush(point);
+    });
+    window.addEventListener("pointerup", () => { drawing = false; boxStart = null; });
+    function brush(point) {
+      const ctx = mask.getContext("2d");
+      ctx.save();
+      ctx.globalCompositeOperation = mode === "erase" ? "destination-out" : "source-over";
+      ctx.fillStyle = "rgba(255,214,10,1)";
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      paint();
+    }
+    document.querySelector("#mode-box").onclick = () => { mode = "box"; };
+    document.querySelector("#mode-add").onclick = () => { mode = "add"; };
+    document.querySelector("#mode-erase").onclick = () => { mode = "erase"; };
     document.querySelector("#create").onclick = async () => {
       await fetch("/api/projects", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
         name: document.querySelector("#name").value,
@@ -87,12 +191,14 @@
       const body = new FormData();
       for (const file of document.querySelector("#files").files) body.append("files", file);
       await fetch(`/api/projects/${projectId}/images`, {method: "POST", body});
-      const project = {id: projectId, name: document.querySelector("#project-title").textContent};
-      openProject(project);
+      openProject({id: projectId, name: document.querySelector("#project-title").textContent});
     };
     document.querySelector("#infer").onclick = async () => {
-      const box = ["#x0", "#y0", "#x1", "#y1"].map((id) => Number(document.querySelector(id).value));
-      const created = await (await fetch(`/api/tasks/${task.id}/infer`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({box})})).json();
+      if (!currentBox || currentBox.x1 <= currentBox.x0 || currentBox.y1 <= currentBox.y0) return;
+      const created = await (await fetch(`/api/tasks/${task.id}/infer`, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({box: [currentBox.x0, currentBox.y0, currentBox.x1, currentBox.y1]})
+      })).json();
       document.querySelector("#status").textContent = "生成中";
       for (let i = 0; i < 60; i++) {
         const job = await (await fetch(`/api/jobs/${created.job_id}`)).json();
@@ -105,7 +211,19 @@
       }
     };
     document.querySelector("#accept").onclick = async () => {
-      await fetch(`/api/tasks/${task.id}/annotations`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "accept"})});
+      const saved = await (await fetch(`/api/tasks/${task.id}/annotations`, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "accept"})
+      })).json();
+      document.querySelector("#status").textContent = "已接受 · Dice " + Number(saved.dice_vs_prediction).toFixed(3);
+      openTask(task.id);
+    };
+    document.querySelector("#save").onclick = async () => {
+      const saved = await (await fetch(`/api/tasks/${task.id}/annotations`, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({action: "edit", mask_png_base64: maskPng()})
+      })).json();
+      const dice = saved.dice_vs_prediction == null ? "无预测可比较" : Number(saved.dice_vs_prediction).toFixed(3);
+      document.querySelector("#status").textContent = "已保存修改 · Dice " + dice;
       openTask(task.id);
     };
     refreshProjects();
