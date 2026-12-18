@@ -1,9 +1,10 @@
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 from redis import Redis
-from rq import Queue, Worker
+from rq import Queue, SimpleWorker, Worker
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
@@ -22,11 +23,17 @@ worker_spec.loader.exec_module(worker_module)
 from annotation_app.settings import Settings
 
 
+def worker_class() -> type[Worker]:
+    # RQ's default Worker runs each job in a forked child. Windows has no fork,
+    # so the local CPU setup runs jobs in the worker process instead.
+    return Worker if hasattr(os, "fork") else SimpleWorker
+
+
 def main() -> None:
     settings = Settings()
     connection = Redis.from_url(settings.redis_url)
     queue = Queue("medsam", connection=connection)
-    Worker([queue], connection=connection).work()
+    worker_class()([queue], connection=connection).work()
 
 
 if __name__ == "__main__":

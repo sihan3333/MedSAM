@@ -47,6 +47,9 @@
     const mask = document.createElement("canvas");
     const base = new Image();
     const projects = document.querySelector("#projects");
+    let currentProject = null;
+    const STATUS = {pending: "待处理", predicting: "生成中", predicted: "已生成掩膜", accepted: "已确认"};
+    const statusText = (status) => STATUS[status] || status;
 
     function imagePoint(event) {
       const rect = view.getBoundingClientRect();
@@ -96,7 +99,7 @@
       const source = mask.getContext("2d").getImageData(0, 0, mask.width, mask.height);
       const target = copy.getContext("2d").getImageData(0, 0, copy.width, copy.height);
       for (let i = 0; i < source.data.length; i += 4) {
-        const on = source.data[i + 3] > 0;
+        const on = source.data[i + 3] > 127;
         target.data[i] = target.data[i + 1] = target.data[i + 2] = on ? 255 : 0;
         target.data[i + 3] = 255;
       }
@@ -117,6 +120,7 @@
     }
     async function openProject(project) {
       projectId = project.id;
+      currentProject = project;
       document.querySelector("#work").hidden = false;
       document.querySelector("#project-title").textContent = project.name;
       const tasks = await (await fetch(`/api/projects/${project.id}/tasks`)).json();
@@ -125,7 +129,7 @@
       for (const item of tasks) {
         const row = document.createElement("li");
         const button = document.createElement("button");
-        button.textContent = item.filename + " · " + item.status;
+        button.textContent = item.filename + " · " + statusText(item.status);
         button.onclick = () => openTask(item.id);
         row.append(button);
         list.append(row);
@@ -141,17 +145,19 @@
       } : null;
       const dice = task.latest_annotation ? task.latest_annotation.dice_vs_prediction : null;
       const latency = task.latest_prediction ? task.latest_prediction.latency_ms : null;
-      document.querySelector("#status").textContent = task.status
+      if (currentProject) openProject(currentProject);
+      document.querySelector("#status").textContent = statusText(task.status)
         + (latency != null ? " · 耗时 " + latency + " 毫秒" : "")
         + (dice != null ? " · Dice " + Number(dice).toFixed(3) : "");
       base.onload = () => loadMask((task.latest_annotation || task.latest_prediction || {}).mask_url);
       base.src = task.image_url;
     }
+    let lastBrushPoint = null;
     view.addEventListener("pointerdown", (event) => {
       drawing = true;
       const point = imagePoint(event);
       if (mode === "box") boxStart = point;
-      else brush(point);
+      else { lastBrushPoint = null; brush(point); }
     });
     view.addEventListener("pointermove", (event) => {
       if (!drawing) return;
@@ -164,16 +170,23 @@
         paint();
       } else brush(point);
     });
-    window.addEventListener("pointerup", () => { drawing = false; boxStart = null; });
+    window.addEventListener("pointerup", () => { drawing = false; boxStart = null; lastBrushPoint = null; });
     function brush(point) {
+      // Pointer events arrive sparsely when the mouse moves fast, so join each
+      // point to the previous one instead of stamping isolated dots.
+      const from = lastBrushPoint || point;
       const ctx = mask.getContext("2d");
       ctx.save();
       ctx.globalCompositeOperation = mode === "erase" ? "destination-out" : "source-over";
-      ctx.fillStyle = "rgba(255,214,10,1)";
+      ctx.strokeStyle = "rgba(255,214,10,1)";
+      ctx.lineWidth = 16;
+      ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.arc(point.x, point.y, 8, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(point.x, point.y);
+      ctx.stroke();
       ctx.restore();
+      lastBrushPoint = point;
       paint();
     }
     document.querySelector("#mode-box").onclick = () => { mode = "box"; };
@@ -191,7 +204,7 @@
       const body = new FormData();
       for (const file of document.querySelector("#files").files) body.append("files", file);
       await fetch(`/api/projects/${projectId}/images`, {method: "POST", body});
-      openProject({id: projectId, name: document.querySelector("#project-title").textContent});
+      openProject(currentProject);
     };
     document.querySelector("#infer").onclick = async () => {
       if (!currentBox || currentBox.x1 <= currentBox.x0 || currentBox.y1 <= currentBox.y0) return;
