@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "medsam-infer",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["platform/run.py", "infer"],
+      "port": 8001
+    },
+    {
+      "name": "medsam-app",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["platform/run.py", "app"],
+      "port": 8000
+    }
+  ]
+}

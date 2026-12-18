@@ -24,7 +24,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/")
     def home() -> FileResponse:
-        return FileResponse(Path(__file__).parent / "static" / "index.html")
+        # The page changes with the code; make the browser revalidate it instead
+        # of reusing a cached copy after an update.
+        return FileResponse(Path(__file__).parent / "static" / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/health")
     def health() -> dict[str, str]:
