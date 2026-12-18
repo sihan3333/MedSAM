@@ -18,35 +18,53 @@ class InferResult:
     latency_ms: int
 
 
-def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
+def load_model(checkpoint: Path, device: str):
+    """Load MedSAM once per (checkpoint, device) and reuse it."""
     import sys
-    import torch
-    import torch.nn.functional as torch_f
 
+    global _checkpoint, _device, _model, _model_key
+    _checkpoint, _device = checkpoint, device
     repo_root = Path(__file__).resolve().parents[2]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     from segment_anything import sam_model_registry
+
+    key = (str(checkpoint), device)
+    if _model is None or _model_key != key:
+        _model = sam_model_registry["vit_b"](checkpoint=str(checkpoint))
+        _model.to(device)
+        _model.eval()
+        _model_key = key
+    return _model
+
+
+def encode_image(image: np.ndarray):
+    """Run the slow image encoder on an H x W x 3 uint8 image.
+
+    The embedding depends only on the image, so evaluation can encode each
+    image once and decode many boxes from it.
+    """
+    import torch
     from skimage import transform
 
-    height, width = image_tensor.shape[-2:]
-    image = np.transpose(image_tensor[0], (1, 2, 0))
+    model = load_model(_checkpoint, _device)
     resized = transform.resize(image, (1024, 1024), order=3, preserve_range=True, anti_aliasing=True).astype(np.uint8)
     resized = (resized - resized.min()) / np.clip(resized.max() - resized.min(), a_min=1e-8, a_max=None)
     tensor = torch.tensor(resized).float().permute(2, 0, 1).unsqueeze(0).to(_device)
-    global _model, _model_key
-    key = (str(_checkpoint), _device)
-    if _model is None or _model_key != key:
-        _model = sam_model_registry["vit_b"](checkpoint=str(_checkpoint))
-        _model.to(_device)
-        _model.eval()
-        _model_key = key
-    model = _model
+    with torch.no_grad():
+        return model.image_encoder(tensor)
+
+
+def decode_mask(embedding, box: list[float], height: int, width: int) -> np.ndarray:
+    """Turn one box (original image pixels) into a 0/255 mask of the original size."""
+    import torch
+    import torch.nn.functional as torch_f
+
+    model = load_model(_checkpoint, _device)
     x0, y0, x1, y1 = box
     box_1024 = np.array([[x0, y0, x1, y1]], dtype=float) / np.array([width, height, width, height]) * 1024
     with torch.no_grad():
-        embedding = model.image_encoder(tensor)
-        box_torch = torch.as_tensor(box_1024, dtype=torch.float, device=tensor.device)[:, None, :]
+        box_torch = torch.as_tensor(box_1024, dtype=torch.float, device=embedding.device)[:, None, :]
         sparse, dense = model.prompt_encoder(points=None, boxes=box_torch, masks=None)
         logits, _ = model.mask_decoder(
             image_embeddings=embedding,
@@ -59,6 +77,12 @@ def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
         prediction = torch_f.interpolate(prediction, size=(height, width), mode="bilinear", align_corners=False)
     mask = prediction.squeeze().cpu().numpy() > 0.5
     return mask.astype(np.uint8) * 255
+
+
+def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
+    height, width = image_tensor.shape[-2:]
+    embedding = encode_image(np.transpose(image_tensor[0], (1, 2, 0)))
+    return decode_mask(embedding, box, height, width)
 
 
 def segment_image(image_path: Path, box: list[int], output_path: Path, checkpoint: Path, device: str) -> InferResult:
