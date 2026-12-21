@@ -55,8 +55,20 @@ def encode_image(image: np.ndarray):
         return model.image_encoder(tensor)
 
 
-def decode_mask(embedding, box: list[float], height: int, width: int) -> np.ndarray:
-    """Turn one box (original image pixels) into a 0/255 mask of the original size."""
+@dataclass
+class DecodeResult:
+    mask: np.ndarray  # 0/255, original image size
+    predicted_iou: float  # the decoder's own IoU estimate (head inherited from SAM; MedSAM never trained it)
+    stability: float  # IoU of the masks thresholded one logit above and below the decision boundary
+
+
+# Probabilities at logits +1 and -1, the offset SAM uses for its stability score.
+_STABLE_HIGH = 1 / (1 + np.exp(-1.0))
+_STABLE_LOW = 1 / (1 + np.exp(1.0))
+
+
+def decode_with_scores(embedding, box: list[float], height: int, width: int) -> DecodeResult:
+    """Decode one box (original image pixels) and keep the confidence signals."""
     import torch
     import torch.nn.functional as torch_f
 
@@ -66,7 +78,7 @@ def decode_mask(embedding, box: list[float], height: int, width: int) -> np.ndar
     with torch.no_grad():
         box_torch = torch.as_tensor(box_1024, dtype=torch.float, device=embedding.device)[:, None, :]
         sparse, dense = model.prompt_encoder(points=None, boxes=box_torch, masks=None)
-        logits, _ = model.mask_decoder(
+        logits, iou_pred = model.mask_decoder(
             image_embeddings=embedding,
             image_pe=model.prompt_encoder.get_dense_pe(),
             sparse_prompt_embeddings=sparse,
@@ -75,8 +87,16 @@ def decode_mask(embedding, box: list[float], height: int, width: int) -> np.ndar
         )
         prediction = torch.sigmoid(logits)
         prediction = torch_f.interpolate(prediction, size=(height, width), mode="bilinear", align_corners=False)
-    mask = prediction.squeeze().cpu().numpy() > 0.5
-    return mask.astype(np.uint8) * 255
+    probability = prediction.squeeze().cpu().numpy()
+    mask = probability > 0.5
+    loose = int((probability > _STABLE_LOW).sum())
+    stability = 1.0 if loose == 0 else int((probability > _STABLE_HIGH).sum()) / loose
+    return DecodeResult(mask.astype(np.uint8) * 255, float(iou_pred.squeeze().item()), float(stability))
+
+
+def decode_mask(embedding, box: list[float], height: int, width: int) -> np.ndarray:
+    """Turn one box (original image pixels) into a 0/255 mask of the original size."""
+    return decode_with_scores(embedding, box, height, width).mask
 
 
 def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
