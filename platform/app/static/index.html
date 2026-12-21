@@ -8,6 +8,7 @@
     section { margin-bottom: 1.5rem; }
     button { margin-right: .5rem; }
     canvas { max-width: 640px; background: #111; cursor: crosshair; }
+    .review-flag { color: #b3261e; margin-left: .5rem; font-size: .9em; }
   </style>
 </head>
 <body>
@@ -17,6 +18,7 @@
     <input id="name" placeholder="项目名称" value="肝脏">
     <input id="description" placeholder="说明" value="CT">
     <input id="label" placeholder="在标什么" value="病灶">
+    <input id="threshold" placeholder="自动通过门槛（可空，0–1）" size="22">
     <button id="create">新建项目</button>
     <ul id="projects"></ul>
   </section>
@@ -24,6 +26,7 @@
     <h2 id="project-title"></h2>
     <input id="files" type="file" accept="image/png,image/jpeg" multiple>
     <button id="upload">上传</button>
+    <label><input id="sort-risk" type="checkbox"> 按风险排序</label>
     <ul id="tasks"></ul>
     <div>
       <canvas id="view"></canvas>
@@ -48,6 +51,7 @@
     const base = new Image();
     const projects = document.querySelector("#projects");
     let currentProject = null;
+    let openedAt = null;
     const STATUS = {pending: "待处理", predicting: "生成中", predicted: "已生成掩膜", accepted: "已确认"};
     const statusText = (status) => STATUS[status] || status;
 
@@ -123,7 +127,8 @@
       currentProject = project;
       document.querySelector("#work").hidden = false;
       document.querySelector("#project-title").textContent = project.name;
-      const tasks = await (await fetch(`/api/projects/${project.id}/tasks`)).json();
+      const sort = document.querySelector("#sort-risk").checked ? "?sort=judge" : "";
+      const tasks = await (await fetch(`/api/projects/${project.id}/tasks${sort}`)).json();
       const list = document.querySelector("#tasks");
       list.innerHTML = "";
       for (const item of tasks) {
@@ -132,11 +137,19 @@
         button.textContent = item.filename + " · " + statusText(item.status);
         button.onclick = () => openTask(item.id);
         row.append(button);
+        if (item.judge_flag) {
+          const flag = document.createElement("span");
+          flag.className = "review-flag";
+          flag.textContent = "建议复核";
+          row.append(flag);
+        }
         list.append(row);
       }
     }
     async function openTask(id) {
       task = await (await fetch(`/api/tasks/${id}`)).json();
+      // Review time runs from the moment this task's current mask is shown to the submit.
+      openedAt = new Date().toISOString();
       view.width = mask.width = task.width;
       view.height = mask.height = task.height;
       currentBox = task.latest_prediction ? {
@@ -189,14 +202,17 @@
       lastBrushPoint = point;
       paint();
     }
+    document.querySelector("#sort-risk").onchange = () => { if (currentProject) openProject(currentProject); };
     document.querySelector("#mode-box").onclick = () => { mode = "box"; };
     document.querySelector("#mode-add").onclick = () => { mode = "add"; };
     document.querySelector("#mode-erase").onclick = () => { mode = "erase"; };
     document.querySelector("#create").onclick = async () => {
+      const threshold = document.querySelector("#threshold").value.trim();
       await fetch("/api/projects", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
         name: document.querySelector("#name").value,
         description: document.querySelector("#description").value,
-        label_name: document.querySelector("#label").value
+        label_name: document.querySelector("#label").value,
+        judge_threshold: threshold === "" ? null : Number(threshold)
       })});
       refreshProjects();
     };
@@ -225,7 +241,7 @@
     };
     document.querySelector("#accept").onclick = async () => {
       const saved = await (await fetch(`/api/tasks/${task.id}/annotations`, {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "accept"})
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({action: "accept", opened_at: openedAt})
       })).json();
       document.querySelector("#status").textContent = "已接受 · Dice " + Number(saved.dice_vs_prediction).toFixed(3);
       openTask(task.id);
@@ -233,7 +249,7 @@
     document.querySelector("#save").onclick = async () => {
       const saved = await (await fetch(`/api/tasks/${task.id}/annotations`, {
         method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({action: "edit", mask_png_base64: maskPng()})
+        body: JSON.stringify({action: "edit", mask_png_base64: maskPng(), opened_at: openedAt})
       })).json();
       const dice = saved.dice_vs_prediction == null ? "无预测可比较" : Number(saved.dice_vs_prediction).toFixed(3);
       document.querySelector("#status").textContent = "已保存修改 · Dice " + dice;

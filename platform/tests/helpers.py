@@ -8,13 +8,16 @@ from annotation_app.settings import Settings
 
 
 class FakeInferClient:
+    def __init__(self, stability: float | None = None) -> None:
+        self.stability = stability
+
     def infer(self, image_relative_path, box, output_relative_path):
         root = Settings().data_root
         image = Image.open(root / image_relative_path)
         destination = root / output_relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         Image.new("L", image.size, color=255).save(destination)
-        return load_worker().InferResponse(image.size[0], image.size[1], 5)
+        return load_worker().InferResponse(image.size[0], image.size[1], 5, self.stability)
 
 
 class ExplodingInferClient:

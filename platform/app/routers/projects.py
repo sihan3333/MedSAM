@@ -3,14 +3,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..deps import get_session
-from ..models import Annotation, Prediction, Project, Task
-from ..schemas import AnnotationOut, ProjectCreate, ProjectOut, TaskOut
+from ..models import Annotation, Prediction, PredictionJudgement, Project, Task
+from ..schemas import AnnotationOut, ProjectCreate, ProjectOut, TaskListItem, TaskOut
 
 ALLOWED_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
@@ -19,7 +19,12 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 @router.post("", status_code=201, response_model=ProjectOut)
 def create_project(body: ProjectCreate, session: Session = Depends(get_session)) -> Project:
-    project = Project(name=body.name, description=body.description, label_name=body.label_name)
+    project = Project(
+        name=body.name,
+        description=body.description,
+        label_name=body.label_name,
+        judge_threshold=body.judge_threshold,
+    )
     session.add(project)
     session.flush()
     session.refresh(project)
@@ -124,14 +129,44 @@ def upload_images(
     return [_task_out(task, session) for task in created]
 
 
-@router.get("/{project_id}/tasks", response_model=list[TaskOut])
-def list_tasks(project_id: uuid.UUID, session: Session = Depends(get_session)) -> list[TaskOut]:
-    if session.get(Project, project_id) is None:
+JUDGE_NAME = "b0-stability"
+
+
+def _latest_judgement(task: Task, session: Session) -> PredictionJudgement | None:
+    prediction = session.scalars(
+        select(Prediction).where(Prediction.task_id == task.id).order_by(Prediction.created_at.desc())
+    ).first()
+    if prediction is None:
+        return None
+    return session.scalars(
+        select(PredictionJudgement)
+        .where(PredictionJudgement.prediction_id == prediction.id, PredictionJudgement.judge_name == JUDGE_NAME)
+        .order_by(PredictionJudgement.created_at.desc())
+    ).first()
+
+
+@router.get("/{project_id}/tasks", response_model=list[TaskListItem])
+def list_tasks(
+    project_id: uuid.UUID,
+    sort: str | None = Query(default=None, pattern="^judge$"),
+    session: Session = Depends(get_session),
+) -> list[TaskListItem]:
+    project = session.get(Project, project_id)
+    if project is None:
         raise HTTPException(status_code=404, detail="project not found")
     tasks = session.scalars(
         select(Task).where(Task.project_id == project_id).order_by(Task.created_at.asc(), Task.id.asc())
     )
-    return [_task_out(task, session) for task in tasks]
+    items = []
+    for task in tasks:
+        judgement = _latest_judgement(task, session)
+        score = None if judgement is None else judgement.score
+        flag = None if score is None or project.judge_threshold is None else score < project.judge_threshold
+        items.append(TaskListItem(**_task_out(task, session).model_dump(), judge_score=score, judge_flag=flag))
+    if sort == "judge":
+        # riskiest first; tasks without a score go last, in upload order
+        items.sort(key=lambda item: (item.judge_score is None, item.judge_score or 0.0))
+    return items
 
 
 @router.post("/{project_id}/exports", status_code=202)

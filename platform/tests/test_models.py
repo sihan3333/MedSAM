@@ -46,3 +46,30 @@ def test_tables_match_spec(db):
     db.commit()
     assert task.id is not None
     assert task.created_at.tzinfo is not None
+
+
+def test_prediction_keeps_every_judgement_and_new_columns_are_nullable(db):
+    from annotation_app.models import Annotation, Job, Prediction, PredictionJudgement
+
+    project = Project(name="息肉", description="内镜", label_name="息肉")
+    db.add(project)
+    db.flush()
+    assert project.judge_threshold is None
+    task = Task(project_id=project.id, filename="a.png", relative_path="p/a.png", width=4, height=4, status="pending")
+    db.add(task)
+    db.flush()
+    job = Job(type="infer", status="succeeded", task_id=task.id, project_id=project.id)
+    db.add(job)
+    db.flush()
+    prediction = Prediction(task_id=task.id, job_id=job.id, x0=0, y0=0, x1=2, y1=2,
+                            mask_relative_path="m.png", model_version="v", latency_ms=1)
+    db.add(prediction)
+    db.flush()
+    for score in (0.9, 0.7):
+        db.add(PredictionJudgement(prediction_id=prediction.id, judge_name="b0-stability",
+                                   judge_version="sam-stability-offset1", score=score))
+    annotation = Annotation(task_id=task.id, prediction_id=prediction.id, mask_relative_path="m.png", action="accept")
+    db.add(annotation)
+    db.commit()
+    assert db.query(PredictionJudgement).filter_by(prediction_id=prediction.id).count() == 2
+    assert annotation.opened_at is None
