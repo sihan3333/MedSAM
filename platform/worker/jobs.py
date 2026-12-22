@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from annotation_app.db import make_engine, make_session_factory
-from annotation_app.models import Annotation, Export, Job, Prediction, Project, Task
+from annotation_app.models import Annotation, Export, Job, Prediction, PredictionJudgement, Project, Task
 from annotation_app.settings import Settings
 
 
@@ -19,6 +19,11 @@ class InferResponse:
     width: int
     height: int
     latency_ms: int
+    stability: float | None = None
+
+
+JUDGE_NAME = "b0-stability"
+JUDGE_VERSION = "sam-stability-offset1"
 
 
 class InferClient:
@@ -40,7 +45,7 @@ class HttpInferClient(InferClient):
         )
         response.raise_for_status()
         body = response.json()
-        return InferResponse(body["width"], body["height"], body["latency_ms"])
+        return InferResponse(body["width"], body["height"], body["latency_ms"], body.get("stability"))
 
 
 def enqueue_job(connection: Redis, job_id: uuid.UUID) -> None:
@@ -104,10 +109,22 @@ def _infer(session: Session, job: Job, client: InferClient) -> None:
         mask_relative_path=payload["output_relative_path"],
         model_version=f"{Path(settings.medsam_checkpoint).name}:medsam-vit-b",
         latency_ms=response.latency_ms,
+        # set here, not by the database, so two predictions in one transaction still order correctly
+        created_at=datetime.now(timezone.utc),
     )
     session.add(prediction)
     session.flush()
     task = session.get(Task, job.task_id)
+    if response.stability is not None:
+        threshold = session.get(Project, task.project_id).judge_threshold
+        session.add(PredictionJudgement(
+            prediction_id=prediction.id,
+            judge_name=JUDGE_NAME,
+            judge_version=JUDGE_VERSION,
+            score=response.stability,
+            auto_accept_suggested=None if threshold is None else response.stability >= threshold,
+            created_at=datetime.now(timezone.utc),
+        ))
     task.status = "predicted"
     job.result = {
         "prediction_id": str(prediction.id),

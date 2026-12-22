@@ -40,7 +40,7 @@ def create_infer_app(settings: Settings) -> FastAPI:
         return {"status": "ok"}
 
     @app.post("/v1/infer")
-    def infer(body: InferRequest) -> dict[str, int]:
+    def infer(body: InferRequest) -> dict[str, int | float | None]:
         root = Path(settings.data_root)
         result = infer_module.segment_image(
             resolve_data_path(root, body.image_relative_path),
@@ -49,6 +49,11 @@ def create_infer_app(settings: Settings) -> FastAPI:
             Path(settings.medsam_checkpoint),
             settings.device,
         )
-        return {"width": result.width, "height": result.height, "latency_ms": result.latency_ms}
+        return {
+            "width": result.width,
+            "height": result.height,
+            "latency_ms": result.latency_ms,
+            "stability": result.stability,
+        }
 
     return app

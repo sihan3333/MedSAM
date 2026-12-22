@@ -16,6 +16,7 @@ class InferResult:
     width: int
     height: int
     latency_ms: int
+    stability: float | None = None
 
 
 def load_model(checkpoint: Path, device: str):
@@ -99,10 +100,14 @@ def decode_mask(embedding, box: list[float], height: int, width: int) -> np.ndar
     return decode_with_scores(embedding, box, height, width).mask
 
 
-def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
+def predict_with_scores(image_tensor: np.ndarray, box: list[int]) -> DecodeResult:
     height, width = image_tensor.shape[-2:]
     embedding = encode_image(np.transpose(image_tensor[0], (1, 2, 0)))
-    return decode_mask(embedding, box, height, width)
+    return decode_with_scores(embedding, box, height, width)
+
+
+def predict_mask(image_tensor: np.ndarray, box: list[int]) -> np.ndarray:
+    return predict_with_scores(image_tensor, box).mask
 
 
 def segment_image(image_path: Path, box: list[int], output_path: Path, checkpoint: Path, device: str) -> InferResult:
@@ -115,9 +120,15 @@ def segment_image(image_path: Path, box: list[int], output_path: Path, checkpoin
     image = image[:, :, :3]
     tensor = np.transpose(image, (2, 0, 1))[None, ...]
     started = time.perf_counter()
-    mask = np.asarray(predict_mask(tensor, box))
+    result = predict_with_scores(tensor, box)
+    mask = np.asarray(result.mask)
     if mask.size and mask.max() <= 1:
         mask = mask * 255
     output_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(mask.astype(np.uint8), mode="L").save(output_path)
-    return InferResult(width=image.shape[1], height=image.shape[0], latency_ms=int((time.perf_counter() - started) * 1000))
+    return InferResult(
+        width=image.shape[1],
+        height=image.shape[0],
+        latency_ms=int((time.perf_counter() - started) * 1000),
+        stability=result.stability,
+    )

@@ -1,7 +1,7 @@
 import base64
 import io
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from PIL import Image
@@ -69,13 +69,22 @@ def save_annotation(
     ).first()
     if body.action == "accept" and prediction is None:
         raise HTTPException(status_code=409, detail="no prediction to accept")
+    now = datetime.now(timezone.utc)
+    opened_at = body.opened_at
+    if opened_at is not None:
+        if opened_at.tzinfo is None:
+            opened_at = opened_at.replace(tzinfo=timezone.utc)
+        # a few seconds of clock skew between browser and server is tolerated
+        if opened_at > now + timedelta(seconds=5):
+            raise HTTPException(status_code=422, detail="opened_at is in the future")
     annotation = Annotation(
         task_id=task.id,
         prediction_id=None if prediction is None else prediction.id,
         mask_relative_path="pending",
         action=body.action,
         annotator_name=body.annotator_name or "annotator",
-        created_at=datetime.now(timezone.utc),
+        opened_at=opened_at,
+        created_at=now,
     )
     session.add(annotation)
     session.flush()
