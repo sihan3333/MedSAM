@@ -37,7 +37,7 @@ def dice_loss(logits, target, smooth: float = 1e-5):
     """
     import torch
 
-    probability = torch.sigmoid(logits)
+    probability = torch.sigmoid(logits.float())  # float16 sums over 1024 x 1024 would overflow
     dims = tuple(range(2, logits.ndim))
     intersection = (probability * target).sum(dims)
     denominator = (probability**2).sum(dims) + (target**2).sum(dims)
