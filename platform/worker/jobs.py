@@ -147,6 +147,8 @@ def _export(session: Session, job: Job) -> None:
         record = {
             "task_id": str(task.id),
             "filename": task.filename,
+            "image": f"images/{Path(task.relative_path).name}",
+            "mask": f"masks/{Path(annotation.mask_relative_path).name}",
             "box": None if prediction is None else [prediction.x0, prediction.y0, prediction.x1, prediction.y1],
             "action": annotation.action,
             "dice": annotation.dice_vs_prediction,

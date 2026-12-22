@@ -36,4 +36,7 @@ def test_export_includes_only_accepted_tasks(client, session, data_root):
     record = json.loads(lines[0])
     assert record["task_id"] == accepted["id"]
     assert record["filename"] == accepted["filename"]
-    assert set(record) >= {"task_id", "filename", "box", "action", "dice", "model_version"}
+    assert set(record) >= {"task_id", "filename", "image", "mask", "box", "action", "dice", "model_version"}
+    export_dir = data_root / job["result"]["relative_path"]
+    assert (export_dir / record["image"]).is_file()
+    assert (export_dir / record["mask"]).is_file()

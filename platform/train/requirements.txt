@@ -1,0 +1,5 @@
+# Fine-tuning and holdout comparison on AutoDL.
+# torch with CUDA comes from the AutoDL image; do not reinstall it from PyPI.
+numpy
+pillow
+scikit-image
