@@ -20,6 +20,9 @@ Each image is encoded once; the embedding is saved under --embeddings and
 reused for every box, so re-running only pays the cheap decoder.
 Results are appended to a JSONL file one row per (image, box) and the run can
 be resumed: images whose rows are already complete are skipped.
+
+Embeddings belong to one image encoder. Give each checkpoint with a different
+encoder its own --embeddings folder and every checkpoint its own --output.
 """
 
 import argparse
@@ -129,6 +132,11 @@ def load_cases(benchmarks: Path, name: str) -> list[tuple[Path, np.ndarray]]:
     raise ValueError(name)
 
 
+def only_names(path: Path) -> set[str]:
+    """Image names listed in a report written by train/evaluate_holdout.py."""
+    return {record["filename"] for record in json.loads(path.read_text(encoding="utf-8"))["records"]}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--benchmarks", type=Path, default=Path("platform/data/benchmarks"))
@@ -136,6 +144,7 @@ def main() -> None:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--datasets", nargs="+", default=["kvasir-seg", "busi"])
     parser.add_argument("--limit", type=int, default=0, help="first N images per dataset; 0 means all")
+    parser.add_argument("--only", type=Path, help="holdout_comparison.json; keep only the images it lists")
     parser.add_argument("--embeddings", type=Path, default=Path("platform/data/benchmarks/embeddings"))
     parser.add_argument("--output", type=Path, default=Path("platform/data/benchmarks/box_robustness.jsonl"))
     args = parser.parse_args()
@@ -145,6 +154,9 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for name in args.datasets:
         cases = load_cases(args.benchmarks, name)
+        if args.only:
+            wanted = only_names(args.only)
+            cases = [case for case in cases if case[0].name in wanted]
         selected = cases if args.limit == 0 else cases[: args.limit]
         for index, (image_path, truth) in enumerate(selected, 1):
             if image_path.name in finished:
